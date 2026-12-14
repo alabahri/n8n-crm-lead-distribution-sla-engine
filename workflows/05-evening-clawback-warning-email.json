@@ -1,0 +1,223 @@
+{
+  "name": "05 - Evening Upcoming Clawback Warning Email",
+  "description": "Weekday 19:10 rep alert highlighting deals within 3 business runs of SLA clawback plus deals recycled that evening.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "10 19 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "8799c2c7-da21-4cf0-ac0d-e5f32b1a3bc2",
+      "name": "Weekdays 19:10 PM Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        112,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sales_reps"
+        },
+        "returnAll": true
+      },
+      "id": "da0b9a10-ff51-44d8-b8ea-5e190c3067d2",
+      "name": "Read Sales Reps Data Table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        304,
+        304
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ne garde que les sales_reps actifs (meme regle que Distribution - Soir)\nconst sales_reps = $input.all().map(i => i.json).filter(r => r && r.ownerId && r.actif === true);\nconst ids = sales_reps.map(r => String(r.ownerId));\nreturn [{ json: { sales_reps, ids: ids.length ? ids : ['0'] } }];"
+      },
+      "id": "a1b4b964-b8cd-4a52-a736-3977fcd9dcf2",
+      "name": "Filter Active Reps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'pipeline', operator: 'EQ', value: 'default' }, { propertyName: 'hs_is_closed', operator: 'EQ', value: 'false' }, { propertyName: 'dealstage', operator: 'IN', values: ['STAGE_ID_PENDING','STAGE_ID_CONTACTED','STAGE_ID_FOLLOWUP'] }, { propertyName: 'hubspot_owner_id', operator: 'IN', values: $('Filter Active Reps').first().json.ids }] }], properties: ['dealname','dealstage','createdate','hs_v2_date_entered_current_stage','notes_last_contacted','notes_next_activity_date','hubspot_owner_id'], limit: 200 }) }}",
+        "options": {}
+      },
+      "id": "5f0e0a2c-24d9-4599-8646-bee548616b69",
+      "name": "HubSpot - Fetch Open Deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        704,
+        304
+      ],
+      "executeOnce": true,
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'pipeline', operator: 'EQ', value: 'default' }, { propertyName: 'hubspot_owner_id', operator: 'IN', values: $('Filter Active Reps').first().json.ids }, { propertyName: 'closed_lost_reason', operator: 'IN', values: ['Non traité - repris en séquence','Traité - dormante'] }, { propertyName: 'hs_v2_date_entered_closedlost', operator: 'GTE', value: String(Date.now() - 2 * 3600000) }] }], properties: ['dealname','closed_lost_reason','createdate','hubspot_owner_id'], limit: 100 }) }}",
+        "options": {}
+      },
+      "id": "be241398-8165-4eea-81d0-4e49e3d8ac6e",
+      "name": "HubSpot - Fetch Tonight Closed Deals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        912,
+        304
+      ],
+      "executeOnce": true,
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== Email du soir : transactions bientot retirees + retirees ce soir =====\n// Phase de test : tout part sur EMAIL_TEST. Passer MODE_TEST a false pour la production.\nconst MODE_TEST = false;\nconst EMAIL_TEST = 'ops-lead@example.com';\n\nconst FENETRE_PASSAGES = 3;   // on previent sur les 3 prochains passages du soir (lun-ven)\nconst RECYCLAGE_J = 8;        // lead du dispositif encore En attente a J+8 : reprise en sequence\nconst CLOTURE_J = 15;         // Contacte / Relance : cloture apres 15 jours sans etape ni contact\n\nconst PORTAL = 'YOUR_HUBSPOT_PORTAL_ID';\nconst LIEN_DEAL = id => 'https://app.hubspot.com/contacts/' + PORTAL + '/record/0-3/' + id;\nconst PREFIXE = /^(Signal - |🔔 )/;\nconst ST = { attente: 'STAGE_ID_PENDING', contacte: 'STAGE_ID_CONTACTED', relance: 'STAGE_ID_FOLLOWUP' };\nconst LABEL = { 'STAGE_ID_PENDING': 'En attente', 'STAGE_ID_CONTACTED': 'Contacté', 'STAGE_ID_FOLLOWUP': 'Relancé' };\nconst JOURS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];\n\n// ---------- dates en calendrier Europe/Paris, format AAAA-MM-JJ ----------\nconst paris = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });\nconst versUTC = s => { const [y, m, j] = s.split('-').map(Number); return Date.UTC(y, m - 1, j); };\nconst joursEntre = (a, b) => Math.round((versUTC(b) - versUTC(a)) / 86400000);\nconst ajoute = (s, n) => new Date(versUTC(s) + n * 86400000).toISOString().slice(0, 10);\nconst jourSem = s => new Date(versUTC(s)).getUTCDay();\nconst fmt = s => s.slice(8, 10) + '/' + s.slice(5, 7);\nconst nomJour = s => JOURS[jourSem(s)];\nconst majuscule = t => t.charAt(0).toUpperCase() + t.slice(1);\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst pl = (n, s, p) => n > 1 ? p : s;\n\nconst aujourdhui = paris(new Date());\nconst demain = ajoute(aujourdhui, 1);\n\n// prochains passages du soir (lundi-vendredi), apres celui de ce soir\nconst passages = [];\nfor (let n = 1; passages.length < FENETRE_PASSAGES; n++) {\n  const s = ajoute(aujourdhui, n);\n  const w = jourSem(s);\n  if (w !== 0 && w !== 6) passages.push(s);\n}\n\n// une tache datee apres le jour du passage protege la transaction ce soir-la\nconst protege = (p, s) => !!p.notes_next_activity_date && paris(p.notes_next_activity_date) > s;\n\n// date du passage qui retirera la transaction, ou null si hors fenetre\nfunction dateRetrait(p, etape) {\n  for (const s of passages) {\n    if (protege(p, s)) continue;\n    if (etape === ST.attente) {\n      if (!PREFIXE.test(String(p.dealname || '')) || !p.createdate) return null;\n      if (joursEntre(paris(p.createdate), s) >= RECYCLAGE_J) return s;\n    } else {\n      if (!p.hs_v2_date_entered_current_stage) return null;\n      const ae = joursEntre(paris(p.hs_v2_date_entered_current_stage), s);\n      const ac = p.notes_last_contacted ? joursEntre(paris(p.notes_last_contacted), s) : ae;\n      if (Math.min(ae, ac) >= CLOTURE_J) return s;\n    }\n  }\n  return null;\n}\n\nfunction detail(p, etape) {\n  if (etape === ST.attente) return 'Reçu le ' + fmt(paris(p.createdate)) + \", jamais passé en Contacté : sera clôturé automatiquement.\";\n  const entree = paris(p.hs_v2_date_entered_current_stage);\n  const contact = p.notes_last_contacted ? paris(p.notes_last_contacted) : '';\n  if (!contact) return 'En ' + LABEL[etape] + ' depuis le ' + fmt(entree) + ' · aucun appel ni email consigné';\n  if (contact >= entree) return 'Dernier contact consigné le ' + fmt(contact);\n  return 'En ' + LABEL[etape] + ' depuis le ' + fmt(entree) + ' · dernier contact le ' + fmt(contact);\n}\n\nconst sales_reps = $('Filter Active Reps').first().json.sales_reps || [];\nconst ouvertes = ($('HubSpot - Fetch Open Deals').first().json.results) || [];\nconst fermees = ($('HubSpot - Fetch Tonight Closed Deals').first().json.results) || [];\n\nconst aSauver = {};\nfor (const d of ouvertes) {\n  const p = d.properties || {};\n  const etape = String(p.dealstage || '');\n  const date = dateRetrait(p, etape);\n  if (!date) continue;\n  const o = String(p.hubspot_owner_id || '');\n  (aSauver[o] = aSauver[o] || []).push({ id: d.id, nom: p.dealname || 'Sans nom', etape, date, detail: detail(p, etape), recycle: etape === ST.attente });\n}\n\nconst retires = {};\nfor (const d of fermees) {\n  const p = d.properties || {};\n  const o = String(p.hubspot_owner_id || '');\n  const recycle = String(p.closed_lost_reason || '').startsWith('Non traité -');\n  (retires[o] = retires[o] || []).push({ id: d.id, nom: p.dealname || 'Sans nom', recycle, cree: p.createdate ? paris(p.createdate) : '' });\n}\n\n// ---------- charte ----------\nconst ink = '#111111', sec = '#555555', mut = '#8a8a8a', line = '#e3ded4', fond = '#f8f5ef', rouge = '#e5646b';\nconst point = '<span style=\"display:inline-block;width:8px;height:8px;border-radius:4px;background:' + rouge + ';margin-right:8px;vertical-align:middle\"></span>';\nconst carte = contenu => '<tr><td><table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;border:1px solid ' + line + ';border-radius:14px;margin-bottom:12px\"><tr><td style=\"padding:18px 24px 14px\">' + contenu + '</td></tr></table></td></tr>';\nconst libelleDate = s => majuscule(nomJour(s)) + ' ' + fmt(s) + ' au soir' + (s === demain ? ' (demain)' : '');\n\nconst sorties = [];\nfor (const r of sales_reps) {\n  const o = String(r.ownerId);\n  const liste = (aSauver[o] || []).sort((a, b) => a.date.localeCompare(b.date) || a.nom.localeCompare(b.nom));\n  const partis = retires[o] || [];\n  if (!liste.length && !partis.length) continue;\n\n  const dates = [...new Set(liste.map(a => a.date))].sort();\n  const toutesCloturees = liste.every(a => !a.recycle);\n  const verbe = toutesCloturees ? (liste.length > 1 ? 'seront clôturées' : 'sera clôturée') : (liste.length > 1 ? 'vont quitter ton pipeline' : 'va quitter ton pipeline');\n  const quandSujet = dates.length === 1 ? (dates[0] === demain ? 'demain soir' : nomJour(dates[0]) + ' soir') : \"d'ici \" + nomJour(dates[dates.length - 1]) + ' soir';\n  const quandTexte = dates.length === 1 ? (nomJour(dates[0]) + ' ' + fmt(dates[0]) + ' au soir') : 'dans les ' + FENETRE_PASSAGES + ' prochains jours ouvrés';\n\n  let sujet;\n  if (liste.length) sujet = '⚠️ ' + liste.length + ' transaction' + pl(liste.length, '', 's') + ' ' + verbe + ' ' + quandSujet;\n  else sujet = '⚠️ ' + partis.length + ' transaction' + pl(partis.length, '', 's') + ' retirée' + pl(partis.length, '', 's') + ' de ton pipeline ce soir';\n\n  let html = '<body style=\"margin:0;padding:0;background:' + fond + '\">' +\n    '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:' + fond + ';font-family:Arial,Helvetica,sans-serif\"><tr><td align=\"center\" style=\"padding:28px 12px 36px\">' +\n    '<table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:600px;width:100%\">' +\n    '<tr><td style=\"padding:0 4px 16px;border-bottom:2px solid ' + ink + '\"><table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>' +\n    '<td style=\"font-size:20px;font-weight:bold;color:' + ink + ';letter-spacing:-.01em\">AcmeOps <span style=\"font-weight:normal;font-size:13px;color:' + sec + '\">Group</span></td>' +\n    '<td align=\"right\" style=\"font-size:13px;color:' + sec + '\">Point du soir · ' + fmt(aujourdhui) + '/' + aujourdhui.slice(0, 4) + '</td>' +\n    '</tr></table></td></tr>';\n\n  if (MODE_TEST) html += '<tr><td style=\"padding:12px 4px 0;font-size:12px;color:' + rouge + '\">Envoi de test - cet email serait parti à ' + esc(r.email) + '</td></tr>';\n\n  html += '<tr><td style=\"padding:16px 4px 18px;font-size:14px;color:' + ink + ';line-height:1.7\">Bonjour ' + esc(r.prenom) + ',<br>' +\n    (liste.length\n      ? '<b>' + liste.length + ' transaction' + pl(liste.length, '', 's') + '</b> de ton pipeline ' + verbe.replace('vont quitter ton pipeline', 'vont en sortir').replace('va quitter ton pipeline', 'va en sortir') + ' automatiquement <b>' + quandTexte + '</b> si rien ne bouge d' + \"'\" + 'ici là.'\n      : 'Voici ce qui a quitté ton pipeline ce soir.') +\n    '</td></tr>';\n\n  if (liste.length) {\n    let c = '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"font-size:14px;font-weight:bold;color:' + ink + '\">À sauver · ' + liste.length + '</td>' +\n      '<td align=\"right\" style=\"font-size:12px;color:' + mut + '\">retrait dans les ' + FENETRE_PASSAGES + ' prochains jours ouvrés</td></tr></table>';\n    for (const s of dates) {\n      const duJour = liste.filter(a => a.date === s);\n      c += '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin-top:14px\"><tr><td style=\"font-size:12px;font-weight:bold;color:' + rouge + ';padding-bottom:4px;border-bottom:1px solid #eeeae2\">' + libelleDate(s) + '</td></tr></table>';\n      duJour.forEach((a, i) => {\n        const dernier = i === duJour.length - 1;\n        c += '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"padding:12px 0 ' + (dernier ? '4px' : '12px;border-bottom:1px solid #eeeae2') + '\">' +\n          '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"font-size:14px\">' + point +\n          '<a href=\"' + LIEN_DEAL(a.id) + '\" target=\"_blank\" style=\"color:' + ink + ';text-decoration:underline;font-weight:bold\">' + esc(a.nom) + '</a></td>' +\n          '<td align=\"right\" style=\"font-size:11px;color:' + sec + ';white-space:nowrap\"><span style=\"border:1px solid ' + line + ';border-radius:4px;padding:2px 6px\">' + (LABEL[a.etape] || '') + '</span></td></tr></table>' +\n          '<div style=\"font-size:12px;color:' + sec + ';margin-top:5px;padding-left:16px\">' + esc(a.detail) + '</div></td></tr></table>';\n      });\n    }\n    html += carte(c);\n  }\n\n  if (partis.length) {\n    let c = '<div style=\"font-size:14px;font-weight:bold;color:' + ink + '\">Retiré de ton pipeline ce soir · ' + partis.length + '</div>';\n    partis.forEach(f => {\n      c += '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"padding:12px 0 2px\">' +\n        '<a href=\"' + LIEN_DEAL(f.id) + '\" target=\"_blank\" style=\"color:' + ink + ';text-decoration:underline;font-size:14px\">' + esc(f.nom) + '</a>' +\n        '<div style=\"font-size:12px;color:' + sec + ';margin-top:5px\">' +\n        (f.recycle ? 'Clôturé automatiquement' + (f.cree ? ' : reçu le ' + fmt(f.cree) + ', jamais passé en Contacté.' : '.') : 'Clôturé après ' + CLOTURE_J + ' jours sans changement d' + \"'\" + 'étape ni appel ou email consigné.') +\n        '</div></td></tr></table>';\n    });\n    html += carte(c);\n  }\n\n  html += '<tr><td style=\"padding:14px 4px 0\"><div style=\"font-size:12px;font-weight:bold;color:' + ink + ';margin-bottom:6px\">Pour garder une transaction</div>' +\n    '<div style=\"font-size:12px;color:' + sec + ';line-height:1.75\">Consigne un appel ou un email depuis la transaction, fais-la avancer d' + \"'\" + 'étape, ou pose une tâche datée dans le futur. L' + \"'\" + 'une de ces trois actions suffit à la protéger.<br>' +\n    'Une transaction retirée par erreur ? Ouvre-la et remets-la dans la bonne étape, son historique est intact.</div></td></tr>';\n\n  html += '</table></td></tr></table></body>';\n\n  sorties.push({ json: { to: MODE_TEST ? EMAIL_TEST : r.email, prenom: r.prenom, subject: (MODE_TEST ? '[TEST ' + r.prenom + '] ' : '') + sujet, html } });\n}\n\nreturn sorties;"
+      },
+      "id": "9a64bd9d-8cf1-41ef-a469-0648de5bd97c",
+      "name": "Build Clawback Warning Email HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "AcmeOps Recruiting automation@example.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "replyTo": "ops-lead@example.com"
+        }
+      },
+      "id": "9548c0d9-b29e-4bf2-be93-eeba9b73a624",
+      "name": "Send Rep Clawback Warning Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1312,
+        304
+      ],
+      "webhookId": "webhook-id-placeholder-1"
+    }
+  ],
+  "connections": {
+    "Weekdays 19:10 PM Schedule": {
+      "main": [
+        [
+          {
+            "node": "Read Sales Reps Data Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Sales Reps Data Table": {
+      "main": [
+        [
+          {
+            "node": "Filter Active Reps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Active Reps": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Fetch Open Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Fetch Open Deals": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Fetch Tonight Closed Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Fetch Tonight Closed Deals": {
+      "main": [
+        [
+          {
+            "node": "Build Clawback Warning Email HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Clawback Warning Email HTML": {
+      "main": [
+        [
+          {
+            "node": "Send Rep Clawback Warning Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "revops"
+    },
+    {
+      "name": "sla-alerts"
+    }
+  ]
+}

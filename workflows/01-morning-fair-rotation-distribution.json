@@ -1,0 +1,499 @@
+{
+  "name": "01 - Morning Fair-Rotation Lead Distribution & Backlog Throttle",
+  "description": "Weekday 07:00 cron using deterministic modulo round-robin over n8n Data Tables and HubSpot backlog inspection (pause reps with >=5 pending signal deals).",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -432,
+        208
+      ],
+      "id": "2a5bc285-8b3a-492b-8691-1db8f6eeb803",
+      "name": "Weekdays 07:00 AM Schedule"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sales_reps"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        -224,
+        208
+      ],
+      "id": "5c113a1a-f1bf-4d10-9fef-4ea77271085d",
+      "name": "Read Sales Reps Data Table",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ordre du jour : rotation des sales_reps, Partner Two toujours en dernier.\n// Décalage = nombre de jours écoulés depuis le 1er janvier 2026, modulo le\n// nombre de sales_reps. Aucun état stocké, la date suffit.\nconst LEAD_OWNER = {\n  prenom: 'Partner Two',\n  email: 'ops-lead@example.com',\n  ownerId: 'OWNER_ID_PARTNER_2',\n  searchId: 'cVkLfaABYi8C0G3q-EZM',\n  actif: true,\n  bloque: false,\n  id_table: null,\n  hors_dispositif: true\n};\n\nconst lignes = $input.all().map(i => i.json).filter(r => r && r.ownerId);\nlignes.sort((a, b) => Number(a.id || 0) - Number(b.id || 0));\n\nconst paris = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });\nconst [y, m, j] = paris(new Date()).split('-').map(Number);\nconst jours = Math.round((Date.UTC(y, m - 1, j) - Date.UTC(2026, 0, 1)) / 86400000);\n\nconst n = lignes.length;\nconst decalage = n ? ((jours % n) + n) % n : 0;\nconst tournee = n ? lignes.slice(decalage).concat(lignes.slice(0, decalage)) : [];\n\nconst liste = tournee.map(r => ({\n  prenom: r.prenom,\n  email: r.email,\n  ownerId: String(r.ownerId),\n  searchId: r.searchId || '',\n  actif: !!r.actif,\n  bloque: r.bloque === true,\n  id_table: r.id,\n  hors_dispositif: false\n}));\n// 03/12/2026 : lancement de « Search AcmeOps 01 » (alimentait la campagne A02) coupé, A02 arrêtée.\n// liste.push(LEAD_OWNER);\n\nreturn liste.map((r, rang) => ({ json: { ...r, rang: rang + 1, decalage } }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -16,
+        208
+      ],
+      "id": "30f81d9a-5ab4-477a-ad90-386a9a63671e",
+      "name": "Compute Daily Round-Robin Order"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        192,
+        208
+      ],
+      "id": "f15fcf9a-fdef-44ff-b3a7-4188a7d8257e",
+      "name": "Loop Through Sales Reps"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        400,
+        16
+      ],
+      "id": "331d6a49-6685-430c-a982-20105c17dad9",
+      "name": "Finish Morning Distribution"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Décide, pour un recruteur, si on appelle /run ce matin.\n// Frein unique : 5 leads « Signal - » ou plus encore En attente.\n// Quand il se déclenche, a_bloquer = true et la Data Table est mise à jour\n// en aval ; le redémarrage est manuel (bloque remis à false par un Admin).\nconst FREIN = 5;\n\nconst r = $('Loop Through Sales Reps').item.json;\nconst resultats = ($('HubSpot - Count Rep Pending Deals').item.json.results) || [];\nconst enAttenteSignal = resultats.filter(d => /^(Signal - |🔔 )/.test(String((d.properties || {}).dealname || ''))).length;\nconst enAttenteTotal = resultats.length;\n\nlet lancer = true;\nlet motif = '';\nlet aBloquer = false;\n\nif (!r.actif) {\n  lancer = false; motif = 'inactif';\n} else if (!r.searchId) {\n  lancer = false; motif = 'aucune search configurée';\n} else if (r.bloque) {\n  lancer = false; motif = 'bloque';\n} else if (!r.hors_dispositif && enAttenteSignal >= FREIN) {\n  lancer = false; motif = 'frein'; aBloquer = true;\n}\n\nreturn {\n  json: {\n    prenom: r.prenom,\n    email: r.email,\n    ownerId: r.ownerId,\n    searchId: r.searchId,\n    actif: r.actif,\n    bloque: r.bloque,\n    id_table: r.id_table,\n    hors_dispositif: !!r.hors_dispositif,\n    rang: r.rang,\n    lancer,\n    motif,\n    a_bloquer: aBloquer,\n    frein: FREIN,\n    en_attente_signal: enAttenteSignal,\n    en_attente_total: enAttenteTotal\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        208
+      ],
+      "id": "e9772458-9ae1-4574-a3c0-be0c84684a84",
+      "name": "Evaluate Rep Backlog Cap"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "dmat0001-0000-4000-8000-00000000000a-c1",
+              "leftValue": "={{ $json.lancer === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        768,
+        208
+      ],
+      "id": "e8173a60-c7ad-4979-aacb-72d11da6cc9c",
+      "name": "Trigger Signal Export?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://dashboard.mantiks.io/api/v2/searches/{{ $json.searchId }}/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        0
+      ],
+      "id": "f22d8244-4b73-413c-a0ad-a4d024e876cc",
+      "name": "Signal API - Launch Rep Export",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "minutes"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1152,
+        0
+      ],
+      "id": "b4e3f48b-bae8-4354-b425-e5b29b6de51e",
+      "name": "Wait Between Exports",
+      "webhookId": "webhook-id-placeholder-1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hubspot_owner_id', operator: 'EQ', value: $('Loop Through Sales Reps').item.json.ownerId }, { propertyName: 'pipeline', operator: 'EQ', value: 'default' }, { propertyName: 'hs_is_closed', operator: 'EQ', value: 'false' }, { propertyName: 'dealstage', operator: 'EQ', value: 'STAGE_ID_PENDING' }] }], properties: ['dealname'], limit: 100 }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 350
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        384,
+        208
+      ],
+      "id": "0b3d8f5b-c9ab-42dc-aebf-4609b41d03eb",
+      "name": "HubSpot - Count Rep Pending Deals",
+      "retryOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "3a5664f6-c701-4ede-93af-e1c6aa4860c7",
+              "leftValue": "={{ $json.a_bloquer === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        960,
+        224
+      ],
+      "id": "0141d632-d65a-4155-8f6c-e35a486aedcb",
+      "name": "Should Throttle Rep?"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sales_reps"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $json.id_table }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "bloque": true
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "prenom",
+              "displayName": "prenom",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "ownerId",
+              "displayName": "ownerId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "searchId",
+              "displayName": "searchId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "actif",
+              "displayName": "actif",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "bloque",
+              "displayName": "bloque",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        272
+      ],
+      "id": "a0a96897-4ecf-4b6c-a76d-4ebbc4c33365",
+      "name": "Mark Rep Throttled in Data Table",
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Weekdays 07:00 AM Schedule": {
+      "main": [
+        [
+          {
+            "node": "Read Sales Reps Data Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Sales Reps Data Table": {
+      "main": [
+        [
+          {
+            "node": "Compute Daily Round-Robin Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Daily Round-Robin Order": {
+      "main": [
+        [
+          {
+            "node": "Loop Through Sales Reps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Through Sales Reps": {
+      "main": [
+        [
+          {
+            "node": "Finish Morning Distribution",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot - Count Rep Pending Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Rep Backlog Cap": {
+      "main": [
+        [
+          {
+            "node": "Trigger Signal Export?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Signal Export?": {
+      "main": [
+        [
+          {
+            "node": "Signal API - Launch Rep Export",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Should Throttle Rep?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signal API - Launch Rep Export": {
+      "main": [
+        [
+          {
+            "node": "Wait Between Exports",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Between Exports": {
+      "main": [
+        [
+          {
+            "node": "Loop Through Sales Reps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Count Rep Pending Deals": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Rep Backlog Cap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Throttle Rep?": {
+      "main": [
+        [
+          {
+            "node": "Mark Rep Throttled in Data Table",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Through Sales Reps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Rep Throttled in Data Table": {
+      "main": [
+        [
+          {
+            "node": "Loop Through Sales Reps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "revops"
+    },
+    {
+      "name": "lead-distribution"
+    },
+    {
+      "name": "hubspot"
+    }
+  ]
+}

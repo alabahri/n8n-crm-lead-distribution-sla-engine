@@ -1,0 +1,289 @@
+{
+  "name": "03 - Executive Daily Ops & Workflow Health Digest",
+  "description": "Weekday 09:00 ops report pulling execution telemetry via the n8n REST API across ingestion, morning distribution, rep briefs, and evening SLA recycling.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "dcdfe855-7661-4d1c-b802-050e3c2fe28a",
+      "name": "Weekdays 09:00 AM Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        320,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_N8N_INSTANCE_URL/api/v1/executions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "n8nApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "workflowId",
+              "value": "YOUR_INGESTION_WORKFLOW_ID"
+            },
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "30"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9d307eb4-4027-4968-8a92-87ea46f3b78c",
+      "name": "Fetch Ingestion Executions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        512,
+        -80
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_N8N_INSTANCE_URL/api/v1/executions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "n8nApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "workflowId",
+              "value": "YOUR_MORNING_DIST_WORKFLOW_ID"
+            },
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1895921c-dc43-4204-8018-709db512ba34",
+      "name": "Fetch Morning Dist Executions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        704,
+        -80
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_N8N_INSTANCE_URL/api/v1/executions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "n8nApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "workflowId",
+              "value": "YOUR_MORNING_EMAIL_WORKFLOW_ID"
+            },
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "af18753c-71c2-4f4e-965c-a7f499e8fb5d",
+      "name": "Fetch Morning Brief Executions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        896,
+        -80
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR_N8N_INSTANCE_URL/api/v1/executions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "n8nApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "workflowId",
+              "value": "YOUR_EVENING_SLA_WORKFLOW_ID"
+            },
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "67a7214e-12cd-4772-99da-39199587cc10",
+      "name": "Fetch Evening SLA Executions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1088,
+        -80
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== Rapport quotidien - distribution aux sales_reps + campagne Lemlist =====\n// Lit les exécutions des quatre workflows via l'API n8n.\n// Entrées : « n8n - Ingestion », « n8n - Matin », « n8n - Email », « n8n - Soir ».\n\nconst HEURE_DEBUT = 6.5;\nconst HEURE_FIN = 10;\nconst PORTAL = 'YOUR_HUBSPOT_PORTAL_ID';\nconst LIEN_DEAL = id => 'https://app.hubspot.com/contacts/' + PORTAL + '/record/0-3/' + id;\n\n// ---------- utilitaires ----------\nconst parisDate = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });\nconst parisHour = d => {\n  const [h, m] = new Date(d).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour12: false, hour: '2-digit', minute: '2-digit' }).split(':').map(Number);\n  return h + m / 60;\n};\nconst fmtTime = d => new Date(d).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });\nconst fmtDate = d => d ? new Date(d).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' }) : '';\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst pct = (a, b) => b ? Math.round(100 * a / b) : 0;\nconst pl = (n, s, p) => n > 1 ? p : s;\n\nconst now = new Date();\nconst today = parisDate(now);\nconst dateCourte = now.toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' });\n\nfunction execsDe(nom) {\n  try { const rep = $(nom).first().json; return (rep && rep.data) || []; } catch (e) { return []; }\n}\nfunction outs(rd, name, idx = 0) {\n  let items = [];\n  for (const r of (rd[name] || [])) { const m = (r.data && r.data.main) || []; items = items.concat(m[idx] || []); }\n  return items;\n}\nconst runDataDe = e => (e && e.data && e.data.resultData && e.data.resultData.runData) || {};\n\n// ---------- 1. décisions du matin ----------\n// On ne garde que la dernière exécution automatique du jour : les exécutions\n// manuelles ou les rejeux fausseraient les compteurs.\n// toutesDecisions garde l'ordre brut, bloc Partner Two en dur compris : il sert\n// à rattacher les appels /run à leur recruteur.\nconst decisions = [];\nconst toutesDecisions = [];\nlet heureMatin = '';\nconst matin = execsDe('n8n - Matin').filter(e => e.mode !== 'manual' && parisDate(e.startedAt) === today)[0];\nif (matin) {\n  heureMatin = fmtTime(matin.startedAt);\n  const vusOwner = new Set();\n  for (const i of outs(runDataDe(matin), 'Decision du matin')) {\n    const d = i.json || {};\n    toutesDecisions.push(d);\n    if (!d.ownerId || d.hors_dispositif || vusOwner.has(String(d.ownerId))) continue;\n    vusOwner.add(String(d.ownerId));\n    decisions.push(d);\n  }\n}\ndecisions.sort((a, b) => (a.rang || 0) - (b.rang || 0));\n\n// ---------- 1 bis. statut HTTP des appels /run Mantiks ----------\n// « Mantiks - Lancer l'export » tourne une fois par recruteur à lancer = true,\n// dans l'ordre de la tournée. On apparie les runs aux décisions dans cet ordre.\n// Sans les options Response du nœud, statusCode est absent : tout reste comme avant.\nconst statutExport = {};\nif (matin) {\n  const runs = [];\n  for (const r of (runDataDe(matin)[\"Mantiks - Lancer l'export\"] || [])) {\n    const it = (((r.data || {}).main || [])[0] || [])[0];\n    const j = (it && it.json) || {};\n    runs.push({\n      code: Number(j.statusCode || 0),\n      corps: j.body,\n      erreur: (j.error && (j.error.message || j.error)) || '',\n      heure: r.startTime ? fmtTime(r.startTime) : ''\n    });\n  }\n  let k = 0;\n  for (const d of toutesDecisions) {\n    if (!d.lancer) continue;\n    const r = runs[k++];\n    if (!r || d.hors_dispositif || !d.ownerId) continue;\n    statutExport[String(d.ownerId)] = r;\n  }\n}\nconst exportKO = st => !!st && (st.code >= 400 || (!st.code && !!st.erreur));\nconst detailExport = st => {\n  const b = st.corps;\n  let m = '';\n  if (b && typeof b === 'object') m = String(b.error || b.message || '');\n  else if (typeof b === 'string') m = b.slice(0, 120);\n  if (!m && st.erreur) m = String(st.erreur).slice(0, 120);\n  return (st.code ? 'HTTP ' + st.code : 'appel en échec') + (m ? ' - ' + m : '');\n};\n\n// ---------- 2. exports reçus ce matin ----------\nconst ingestions = execsDe('n8n - Ingestion').filter(e =>\n  e.mode !== 'manual' && parisDate(e.startedAt) === today &&\n  parisHour(e.startedAt) >= HEURE_DEBUT && parisHour(e.startedAt) < HEURE_FIN\n);\n\nconst tot = { leads: 0, credits: 0, invalid: 0, existing: 0, created: 0, lemOk: 0, lemErr: 0, notesErr: 0, rec: 0, societes: 0, clients: 0, lemLeads: 0, lemCredits: 0, recCredits: 0, recLeads: 0 };\nconst sourcesLem = {};\nconst erreurs = [];\nconst livraisons = {};   // search_name -> heure\nconst contacts = [];\nconst vus = new Set();\nconst lieux = {};\n\nfunction collecter(item) {\n  const j = (item && item.json) || {};\n  const cle = String(j.linkedin_url || j.email || '').toLowerCase().replace(/\\/+$/, '');\n  if (!cle || vus.has(cle)) return;\n  vus.add(cle);\n  const nom = [j.first_name, j.last_name].filter(Boolean).join(' ').trim();\n  contacts.push({\n    nom: nom || j.email || 'Contact sans nom',\n    fonction: j.job_title || '',\n    societe: j.company_name || 'Société inconnue',\n    titreBrut: j.job_posting_title || '',\n    titreSimple: j.job_title_simple || '',\n    secteur: String(j.secteur || '').trim(),\n    lieuMantiks: String(lieux[String(j.email || '').toLowerCase()] || '').replace(/\\s*\\((France)\\)\\s*$/i, '').trim(),\n    civilite: /^(Monsieur|Madame)\\b/.test(String(j.salutation || '')),\n    url: j.linkedin_url || ('https://www.linkedin.com/search/results/people/?keywords=' + encodeURIComponent([nom, j.company_name].filter(Boolean).join(' ')))\n  });\n}\n\nfor (const e of ingestions) {\n  const rd = runDataDe(e);\n  const first = outs(rd, 'Webhook - Mantiks Export')[0];\n  const body = (first && first.json && first.json.body) || {};\n  const search = String(body.search_name || '');\n  const estRec = search.startsWith('REC - ');\n  if (search) livraisons[search] = fmtTime(e.startedAt);\n\n  const nbLeads = outs(rd, 'Mantiks - Split Leads').length;\n  const cout = Number(body.credits_cost || 0);\n  tot.leads += nbLeads;\n  tot.credits += cout;\n  if (estRec) { tot.recLeads += nbLeads; tot.recCredits += cout; }\n  else { tot.lemLeads += nbLeads; tot.lemCredits += cout; }\n\n  tot.invalid += outs(rd, 'Email Valid?', 1).length;\n  tot.rec += outs(rd, 'REC - Transaction creee').length;\n  tot.clients += outs(rd, 'Skip - Societe cliente').length;\n\n  if (!estRec) {\n    tot.existing += outs(rd, 'Contact Exists?', 0).length;\n    tot.created += outs(rd, 'Contact Exists?', 1).length;\n    for (const i of outs(rd, 'Mantiks - Normalize Lead')) {\n      const s = (i.json && i.json.job_source) || 'Source inconnue';\n      sourcesLem[s] = (sourcesLem[s] || 0) + 1;\n    }\n  }\n  for (const i of outs(rd, 'Lead enrichi')) {\n    const j = i.json || {};\n    if (j.email && j.job_location) lieux[String(j.email).toLowerCase()] = j.job_location;\n  }\n\n  const lem = outs(rd, 'Lemlist - Create Lead').concat(outs(rd, 'A03 - Préparer le contact dans Lemlist'));\n  const lemOk = lem.filter(i => i.json && ((i.json.body && i.json.body._id) || i.json._id)).length;\n  tot.lemOk += lemOk;\n  tot.lemErr += lem.length - lemOk;\n  tot.notesErr += outs(rd, 'HubSpot - Create Note').filter(i => !(i.json && i.json.id)).length;\n\n  if (!estRec) {\n    for (const i of outs(rd, 'Build Lead Data - New')) collecter(i);\n    for (const i of outs(rd, 'Recently Contacted?', 1)) collecter(i);\n  }\n\n  if (e.status !== 'success') {\n    const err = e.data && e.data.resultData && e.data.resultData.error;\n    erreurs.push('Traitement de ' + fmtTime(e.startedAt) + ' en erreur - ' + ((err && err.node && err.node.name) || 'nœud inconnu') + ' : ' + ((err && err.message) || e.status));\n  }\n}\n\n// transactions REC créées, par propriétaire : une liste, pas une seule.\n// Rien côté n8n ne limite le nombre de leads traités par salve, un recruteur\n// peut donc en recevoir plusieurs le même matin - il faut que ça se voie.\nconst transactions = {};\nfor (const e of ingestions) {\n  for (const i of outs(runDataDe(e), 'REC - Transaction creee')) {\n    const j = i.json || {};\n    if (!j.owner_id) continue;\n    const k = String(j.owner_id);\n    (transactions[k] = transactions[k] || []).push(j);\n  }\n}\n\n// ---------- 3. email de 8h30 ----------\nconst emails = execsDe('n8n - Email').filter(e => e.mode !== 'manual' && parisDate(e.startedAt) === today);\nconst emailEnvoye = emails.length ? emails[0] : null;\nconst nbEmails = emailEnvoye ? outs(runDataDe(emailEnvoye), 'Construire les emails').length : 0;\nconst heureEmail = emailEnvoye ? fmtTime(emailEnvoye.startedAt) : '';\nif (emailEnvoye && emailEnvoye.status !== 'success') erreurs.push('Email du matin en erreur à ' + heureEmail);\n\n// ---------- 4. soir précédent ----------\n// Soir attendu = dernier jour ouvré avant aujourd'hui (le lundi : le vendredi).\n// On lit uniquement l'exécution automatique de ce soir-là, jamais une manuelle.\nconst soirAttendu = (() => {\n  const [y, m, d] = today.split('-').map(Number);\n  const t = new Date(Date.UTC(y, m - 1, d));\n  do { t.setUTCDate(t.getUTCDate() - 1); } while (t.getUTCDay() === 0 || t.getUTCDay() === 6);\n  return t.toISOString().slice(0, 10);\n})();\nconst jourCourt = iso => {\n  const [y, m, d] = iso.split('-').map(Number);\n  const jour = new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('fr-FR', { timeZone: 'UTC', weekday: 'short' });\n  return jour + ' ' + String(d).padStart(2, '0') + '/' + String(m).padStart(2, '0');\n};\nconst dateSoir = jourCourt(soirAttendu);\n\n// Seuls les sales_reps actifs de la table figurent dans le rapport\n// (Partner One et Partner Two sont sortis du dispositif le 04/11/2026).\nconst sales_reps = decisions.filter(d => !d.hors_dispositif && d.actif !== false);\nconst ownersActifs = new Set(sales_reps.map(d => String(d.ownerId)));\nconst estActif = id => !ownersActifs.size || ownersActifs.has(String(id));\n\nlet recycles = [], dormantes = [], heureSoir = '', lemlistEchecs = 0;\nlet soirStatut = 'absent', soirNoeud = '', soirMessage = '';\nconst soir = execsDe('n8n - Soir').filter(e => e.mode !== 'manual' && parisDate(e.startedAt) === soirAttendu)[0];\nif (soir) {\n  const rd = runDataDe(soir);\n  heureSoir = fmtTime(soir.startedAt);\n  recycles = outs(rd, 'Leads a recycler').map(i => i.json).filter(r => estActif(r.owner_id));\n  dormantes = outs(rd, 'Dormantes a cloturer').map(i => i.json).filter(d => estActif(d.owner_id));\n  lemlistEchecs = outs(rd, 'Lemlist - Remettre en sequence').filter(i => i.json && i.json.error).length;\n  if (soir.status === 'success') {\n    soirStatut = 'ok';\n  } else {\n    soirStatut = 'erreur';\n    const err = soir.data && soir.data.resultData && soir.data.resultData.error;\n    soirNoeud = (err && err.node && err.node.name) || 'nœud inconnu';\n    soirMessage = (err && err.message) || soir.status;\n  }\n}\nconst prenomDe = id => (decisions.find(d => String(d.ownerId) === String(id)) || {}).prenom || '';\n\n// ---------- charte ----------\nconst ink = '#111111', sec = '#555555', mut = '#8a8a8a', line = '#e3ded4', fond = '#f8f5ef', rouge = '#e5646b';\nconst point = '<span style=\"display:inline-block;width:8px;height:8px;border-radius:4px;background:' + rouge + ';margin-right:8px;vertical-align:middle\"></span>';\nconst carte = c => '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;border:1px solid ' + line + ';border-radius:14px;margin-bottom:12px\"><tr><td style=\"padding:18px 24px 20px\">' + c + '</td></tr></table>';\nconst titreCarte = (g, d) => '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"font-size:14px;font-weight:bold;color:' + ink + '\">' + g + '</td>' +\n  (d ? '<td align=\"right\" style=\"font-size:12px;color:' + mut + '\">' + d + '</td>' : '') + '</tr></table>';\nconst ligneKPI = (g, d, dernier) => '<tr><td style=\"padding:9px 0;' + (dernier ? '' : 'border-bottom:1px solid #eeeae2;') + 'color:' + sec + '\">' + g + '</td>' +\n  '<td align=\"right\" style=\"padding:9px 0;' + (dernier ? '' : 'border-bottom:1px solid #eeeae2;') + 'color:' + ink + ';font-weight:bold\">' + d + '</td></tr>';\n\n// ---------- bloc distribution ----------\nlet nbLivres = 0, nbVides = 0, nbSuspendus = 0, nbMultiples = 0, nbEchecs = 0;\nlet recCorps = '';\n\nif (!sales_reps.length) {\n  recCorps = '<div style=\"font-size:13px;color:' + rouge + ';margin-top:12px\">La recherche du matin n\\'a pas tourné.</div>';\n} else {\n  sales_reps.forEach((d, n) => {\n    const dernier = n === sales_reps.length - 1;\n    const ts = transactions[String(d.ownerId)] || [];\n    const st = statutExport[String(d.ownerId)];\n    const livre = livraisons['REC - ' + d.prenom] || '';\n    let etat = '', alerte = false, compteur = '';\n\n    if (typeof d.en_attente_signal === 'number') {\n      compteur = d.en_attente_signal + ' / ' + (d.frein || 5) + ' leads En attente';\n    }\n\n    const ligneLead = t => '<a href=\"' + LIEN_DEAL(t.deal_id || '') + '\" target=\"_blank\" style=\"color:' + ink + '\">' + esc(t.company_name || '') + '</a> · ' +\n      esc(t.job_title_simple || t.job_posting_title || '') + (t.societe_creee_en_repli ? ' · société créée faute de correspondance' : '');\n\n    if (!d.lancer) {\n      if (d.motif === 'inactif') etat = 'Inactif, aucun lead demandé ce matin';\n      else if (d.motif === 'frein' || d.motif === 'bloque') {\n        alerte = true; nbSuspendus++;\n        etat = '<b style=\"color:' + ink + '\">Envoi suspendu ce matin</b> · frein atteint, colonne bloque posée dans la table sales_reps. Pour reprendre, la remettre à false.';\n      } else etat = 'Aucun lead demandé · ' + esc(d.motif || '');\n    } else if (exportKO(st)) {\n      alerte = true; nbEchecs++;\n      etat = '<b style=\"color:' + ink + '\">Appel Mantiks refusé</b>' + ((st.heure || heureMatin) ? ' à ' + (st.heure || heureMatin) : '') + ' · ' + esc(detailExport(st));\n    } else if (ts.length > 1) {\n      nbLivres++; nbMultiples++; alerte = true;\n      etat = '<b style=\"color:' + ink + '\">' + ts.length + ' leads livrés</b>' + (livre ? ' à ' + livre : '') + ', un seul était attendu<br>' +\n        ts.map(ligneLead).join('<br>');\n    } else if (ts.length === 1) {\n      nbLivres++;\n      etat = 'Lead livré' + (livre ? ' à ' + livre : '') + ' · ' + ligneLead(ts[0]);\n    } else {\n      alerte = true; nbVides++;\n      etat = 'Lead demandé' + (heureMatin ? ' à ' + heureMatin : '') + ', rien livré par Mantiks ce matin';\n    }\n\n    recCorps += '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"padding:12px 0 ' + (dernier ? '4px' : '12px;border-bottom:1px solid #eeeae2') + '\">' +\n      '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>' +\n      '<td style=\"font-size:14px;font-weight:bold;color:' + ink + '\">' + (alerte ? point : '') + esc(d.prenom) + '</td>' +\n      (compteur ? '<td align=\"right\" style=\"font-size:12px;color:' + (d.en_attente_signal >= (d.frein || 5) ? rouge : mut) + ';white-space:nowrap\">' + compteur + '</td>' : '') +\n      '</tr></table>' +\n      '<div style=\"font-size:12px;color:' + sec + ';margin-top:4px' + (alerte ? ';padding-left:16px' : '') + '\">' + etat + '</div>' +\n      '</td></tr></table>';\n  });\n}\n\nconst resume = [nbLivres + ' livré' + pl(nbLivres, '', 's')]\n  .concat(nbVides ? [nbVides + ' sans réponse Mantiks'] : [])\n  .concat(nbEchecs ? [nbEchecs + ' appel' + pl(nbEchecs, '', 's') + ' refusé' + pl(nbEchecs, '', 's')] : [])\n  .concat(nbSuspendus ? [nbSuspendus + ' envoi' + pl(nbSuspendus, '', 's') + ' suspendu' + pl(nbSuspendus, '', 's')] : [])\n  .concat(nbMultiples ? [nbMultiples + ' en double'] : [])\n  .join(' · ');\n\n// ---------- bloc soir précédent ----------\nlet soirCorps;\nif (soirStatut === 'absent') {\n  soirCorps = titreCarte(point + 'Soir précédent', '<span style=\"color:' + rouge + '\">' + esc(dateSoir) + ' · absent</span>') +\n    '<div style=\"font-size:13px;color:' + sec + ';line-height:1.9;margin-top:10px\">Aucune exécution automatique à 19:00. Vérifier que « Distribution - Soir » est bien publié.</div>';\n} else {\n  const l = [];\n  for (const r of recycles) l.push(point + '<a href=\"' + LIEN_DEAL(r.deal_id) + '\" target=\"_blank\" style=\"color:' + ink + '\">' + esc(String(r.companyName || r.dealname || '').replace(/^(Signal - |🔔 )/, '')) + '</a> <span style=\"color:' + sec + '\">· ' + esc(prenomDe(r.owner_id)) + ' · clôturée, ' + r.age + ' jours En attente</span>');\n  for (const d of dormantes) l.push(point + '<a href=\"' + LIEN_DEAL(d.deal_id) + '\" target=\"_blank\" style=\"color:' + ink + '\">' + esc(String(d.dealname || '').replace(/^(Signal - |🔔 )/, '')) + '</a> <span style=\"color:' + sec + '\">· ' + esc(prenomDe(d.owner_id)) + ' · clôturée, ' + d.inactif + ' jours sans étape ni contact</span>');\n\n  let corps = '';\n  if (soirStatut === 'erreur') {\n    corps += '<div style=\"font-size:13px;color:' + sec + ';line-height:1.9;margin-top:10px\">Arrêt sur « ' + esc(soirNoeud) + ' » : ' + esc(soirMessage) + '.' +\n      (l.length ? '' : ' Aucun recyclage ni clôture n\\'a été fait ce soir-là.') + '</div>';\n  }\n  if (l.length) {\n    corps += '<div style=\"font-size:13px;color:' + ink + ';line-height:1.9;margin-top:10px\">' + l.join('<br>') + '</div>';\n  } else if (soirStatut === 'ok') {\n    corps += '<div style=\"font-size:13px;color:' + sec + ';line-height:1.9;margin-top:10px\">Rien à recycler ni à clôturer.</div>';\n  }\n\n  soirCorps = soirStatut === 'erreur'\n    ? titreCarte(point + 'Soir précédent', '<span style=\"color:' + rouge + '\">' + esc(dateSoir) + ' · ' + esc(heureSoir) + ' · en erreur</span>') + corps\n    : titreCarte('Soir précédent', esc(dateSoir) + ' · ' + esc(heureSoir)) + corps;\n}\n\n// ---------- anomalies ----------\nconst aVerifier = erreurs.slice();\nif (!decisions.length) aVerifier.push('Aucune décision du matin - vérifier « Distribution - Matin »');\nif (!emailEnvoye) aVerifier.push('Aucune exécution de l\\'email de 8h30');\nif (soirStatut === 'absent') aVerifier.push('Soir du ' + dateSoir + ' absent - « Distribution - Soir » n\\'a pas tourné');\nif (soirStatut === 'erreur') aVerifier.push('Soir du ' + dateSoir + ' en erreur - ' + soirNoeud + ' : ' + soirMessage);\nfor (const d of sales_reps) {\n  const ts = transactions[String(d.ownerId)] || [];\n  const st = statutExport[String(d.ownerId)];\n  if (!d.lancer && (d.motif === 'frein' || d.motif === 'bloque')) aVerifier.push(d.prenom + ' : envoi suspendu, ' + d.en_attente_signal + ' leads En attente');\n  else if (d.lancer && exportKO(st)) aVerifier.push(d.prenom + ' : appel Mantiks refusé - ' + detailExport(st));\n  else if (d.lancer && !ts.length) aVerifier.push(d.prenom + ' : lead demandé, rien livré par Mantiks');\n  else if (ts.length > 1) aVerifier.push(d.prenom + ' : ' + ts.length + ' leads livrés dans la même salve, un seul était attendu - vérifier leads_limit sur la search REC - ' + d.prenom);\n}\nif (tot.invalid) aVerifier.push(tot.invalid + ' lead' + pl(tot.invalid, '', 's') + ' sans email exploitable');\nif (tot.lemErr) aVerifier.push(tot.lemErr + ' lead' + pl(tot.lemErr, '', 's') + ' refusé' + pl(tot.lemErr, '', 's') + ' par Lemlist');\nif (tot.notesErr) aVerifier.push(tot.notesErr + ' note' + pl(tot.notesErr, '', 's') + ' HubSpot en échec');\nif (tot.clients) aVerifier.push(tot.clients + ' lead' + pl(tot.clients, '', 's') + ' abandonné' + pl(tot.clients, '', 's') + ' : société déjà cliente');\nif (lemlistEchecs) aVerifier.push(lemlistEchecs + ' lead' + pl(lemlistEchecs, '', 's') + ' recyclé' + pl(lemlistEchecs, '', 's') + ' le soir précédent refusé' + pl(lemlistEchecs, '', 's') + ' par Lemlist - transaction déjà fermée, à réinjecter à la main');\n\n// ---------- rendu ----------\nlet html = '<body style=\"margin:0;padding:0;background:' + fond + '\">' +\n  '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:' + fond + ';font-family:Arial,Helvetica,sans-serif\"><tr><td align=\"center\" style=\"padding:28px 12px 36px\">' +\n  '<table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:600px;width:100%\">';\n\nhtml += '<tr><td style=\"padding:0 4px 16px;border-bottom:2px solid ' + ink + '\"><table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>' +\n  '<td style=\"font-size:20px;font-weight:bold;color:' + ink + ';letter-spacing:-.01em\">AcmeOps <span style=\"font-weight:normal;font-size:13px;color:' + sec + '\">Group</span></td>' +\n  '<td align=\"right\" style=\"font-size:13px;color:' + sec + '\">Rapport du ' + dateCourte + '</td>' +\n  '</tr></table></td></tr>';\n\nhtml += '<tr><td style=\"padding:14px 4px 18px;font-size:13px;color:' + sec + ';line-height:1.8\">' +\n  (heureMatin ? 'Recherche des leads lancée à ' + heureMatin : '<b style=\"color:' + rouge + '\">Recherche du matin absente</b>') +\n  (nbEmails ? ', ' + nbEmails + ' email' + pl(nbEmails, '', 's') + ' envoyé' + pl(nbEmails, '', 's') + ' aux sales_reps' + (heureEmail ? ' à ' + heureEmail : '') : ', aucun email envoyé') + '.<br>' +\n  tot.leads + ' lead' + pl(tot.leads, '', 's') + ' reçu' + pl(tot.leads, '', 's') + ' de Mantiks pour ' + tot.credits + ' crédit' + pl(tot.credits, '', 's') +\n  ' : ' + tot.recLeads + ' aux sales_reps (' + tot.recCredits + ' crédit' + pl(tot.recCredits, '', 's') + '), ' + tot.lemLeads + ' en campagne Lemlist (' + tot.lemCredits + ' crédit' + pl(tot.lemCredits, '', 's') + ').' +\n  '</td></tr>';\n\nhtml += '<tr><td>' + carte(titreCarte('Distribution aux sales_reps', resume) + '<div style=\"height:6px;font-size:1px\">&nbsp;</div>' + recCorps) + '</td></tr>';\nhtml += '<tr><td>' + carte(soirCorps) + '</td></tr>';\n\nhtml += '<tr><td>' + carte(titreCarte('Campagne Lemlist', 'leads hors dispositif sales_reps') +\n  '<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin-top:8px;font-size:13px\">' +\n  ligneKPI('Leads reçus de Mantiks', tot.lemLeads) +\n  ligneKPI('Sources', esc(Object.keys(sourcesLem).sort((a, b) => sourcesLem[b] - sourcesLem[a]).map(k => sourcesLem[k] + ' ' + k).join(' · ') || '-')) +\n  ligneKPI('Ajoutés à la campagne', tot.lemOk) +\n  ligneKPI('Nouvelles fiches contact dans HubSpot', tot.created) +\n  ligneKPI('Contacts déjà présents dans HubSpot', tot.existing) +\n  ligneKPI('Civilité trouvée par l\\'IA', contacts.filter(c => c.civilite).length + ' / ' + contacts.length + ' <span style=\"color:' + mut + ';font-weight:normal\">(' + pct(contacts.filter(c => c.civilite).length, contacts.length) + ' %)</span>') +\n  ligneKPI('Secteur identifié par l\\'IA', contacts.filter(c => c.secteur).length + ' / ' + contacts.length + ' <span style=\"color:' + mut + ';font-weight:normal\">(' + pct(contacts.filter(c => c.secteur).length, contacts.length) + ' %)</span>', true) +\n  '</table>') + '</td></tr>';\n\nif (aVerifier.length) {\n  html += '<tr><td><table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:' + ink + ';border-radius:14px;margin-bottom:12px\"><tr><td style=\"padding:18px 24px 20px\">' +\n    '<div style=\"font-size:14px;font-weight:bold;color:#ffffff\">À vérifier</div>' +\n    '<div style=\"font-size:13px;color:#dddddd;line-height:1.8;margin-top:8px\">' + aVerifier.map(esc).join('<br>') + '</div>' +\n    '</td></tr></table></td></tr>';\n}\n\nhtml += '</table></td></tr></table></body>';\n\nlet subject = '📊 Rapport · ' + dateCourte + ' · ' + resume;\nif (aVerifier.length) subject = '⚠️ Rapport · ' + dateCourte + ' · ' + resume;\nif (!decisions.length && !ingestions.length) subject = '🚨 Rapport · ' + dateCourte + ' · rien n\\'a tourné';\n\nreturn [{ json: { subject, html } }];\n"
+      },
+      "id": "45ac937b-3984-4c59-88de-1c0d9a9c70f1",
+      "name": "Aggregate Daily Ops & Sequence Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "AcmeOps Recruiting automation@example.com",
+        "toEmail": "ops-lead@example.com, partner@example.com",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "replyTo": "ops-lead@example.com"
+        }
+      },
+      "id": "0a074998-ac48-44f8-bbc5-27a90b641e3b",
+      "name": "Send Executive Daily Ops Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1472,
+        -80
+      ],
+      "webhookId": "webhook-id-placeholder-1"
+    }
+  ],
+  "connections": {
+    "Weekdays 09:00 AM Schedule": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ingestion Executions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ingestion Executions": {
+      "main": [
+        [
+          {
+            "node": "Fetch Morning Dist Executions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Morning Dist Executions": {
+      "main": [
+        [
+          {
+            "node": "Fetch Morning Brief Executions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Morning Brief Executions": {
+      "main": [
+        [
+          {
+            "node": "Fetch Evening SLA Executions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Evening SLA Executions": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Daily Ops & Sequence Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Daily Ops & Sequence Report": {
+      "main": [
+        [
+          {
+            "node": "Send Executive Daily Ops Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "revops"
+    },
+    {
+      "name": "observability"
+    },
+    {
+      "name": "n8n-api"
+    }
+  ]
+}

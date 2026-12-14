@@ -1,0 +1,325 @@
+{
+  "name": "04 - Evening SLA Lead Clawback, Lemlist Recycling & Stale Closure",
+  "description": "Weekday 19:00 automated SLA enforcement: recycles untouched 8-day pending leads back into Lemlist sequences and closes dormant 15-day deals with zero activity.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 19 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        496,
+        128
+      ],
+      "id": "d205a7bd-7a45-4fbf-afe8-0cdf971c3a72",
+      "name": "Weekdays 19:00 PM Schedule"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sales_reps"
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        704,
+        128
+      ],
+      "id": "ad3c2cc7-7c64-420e-8c62-b05feb6207ed",
+      "name": "Read Sales Reps Data Table",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Recyclage J+8 : transactions « Signal - » ouvertes, encore En attente,\n// créées il y a 8 jours calendaires ou plus. Aucune mémoire : on relit tout.\nconst DELAI = 8;\n\nconst deals = ($input.first().json.results) || [];\n\nconst paris = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });\nconst joursEntre = (a, b) => {\n  const [ya, ma, da] = a.split('-').map(Number);\n  const [yb, mb, db] = b.split('-').map(Number);\n  return Math.round((Date.UTC(yb, mb - 1, db) - Date.UTC(ya, ma - 1, da)) / 86400000);\n};\nconst aujourdhui = paris(new Date());\n\nfunction variables(description) {\n  const out = {};\n  const txt = String(description || '');\n  const i = txt.indexOf('\\n---\\n');\n  if (i === -1) return out;\n  for (const ligne of txt.slice(i + 5).split('\\n')) {\n    const k = ligne.indexOf('=');\n    if (k > 0) out[ligne.slice(0, k).trim()] = ligne.slice(k + 1).trim();\n  }\n  return out;\n}\n\nconst sorties = [];\nfor (const d of deals) {\n  const p = d.properties || {};\n    if (!/^(Signal - |🔔 )/.test(String(p.dealname || ''))) continue;\n  if (!p.createdate) continue;\n  const age = joursEntre(paris(p.createdate), aujourdhui);\n  if (age < DELAI) continue;\n\n  // une tâche datée encore à venir protège le lead (absence du recruteur)\n  if (p.notes_next_activity_date) {\n    const dans = joursEntre(aujourdhui, paris(p.notes_next_activity_date));\n    if (dans > 0) continue;\n  }\n\n  const v = variables(p.description);\n  sorties.push({\n    json: {\n      deal_id: String(d.id),\n      dealname: p.dealname,\n      owner_id: String(p.hubspot_owner_id || ''),\n      age,\n      email: v.email || '',\n      firstName: v.firstName || '',\n      lastName: v.lastName || '',\n      jobTitle: v.jobTitle || '',\n      companyName: v.companyName || '',\n      companyDomain: v.companyDomain || '',\n      detectedJobTitle: v.detectedJobTitle || '',\n      job_source: v.job_source || '',\n      cleanedJobTitle: v.cleanedJobTitle || '',\n      jobTitleDe: v.jobTitleDe || '',\n      salutation: v.salutation || '',\n      rarete: v.rarete || '',\n      secteur: v.secteur || ''\n    }\n  });\n}\n\nreturn sorties;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        128
+      ],
+      "id": "148b704b-20ff-416c-86ff-a39b5c0fe570",
+      "name": "Identify Unworked Leads (SLA 8d)"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.deal_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { dealstage: 'closedlost', closed_lost_reason: 'Non traité - repris en séquence' } }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 350
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1328,
+        128
+      ],
+      "id": "232ced1f-3cb5-452c-b969-8636039321df",
+      "name": "HubSpot - Close Recycled Deal",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.lemlist.com/api/campaigns/YOUR_LEMLIST_RECYCLE_CAMPAIGN_ID/leads",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "lemlistApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "deduplicate",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ email: $('Identify Unworked Leads (SLA 8d)').item.json.email, firstName: $('Identify Unworked Leads (SLA 8d)').item.json.firstName, lastName: $('Identify Unworked Leads (SLA 8d)').item.json.lastName, jobTitle: $('Identify Unworked Leads (SLA 8d)').item.json.jobTitle, companyName: $('Identify Unworked Leads (SLA 8d)').item.json.companyName, companyDomain: $('Identify Unworked Leads (SLA 8d)').item.json.companyDomain, detectedJobTitle: $('Identify Unworked Leads (SLA 8d)').item.json.detectedJobTitle, job_source: $('Identify Unworked Leads (SLA 8d)').item.json.job_source, cleanedJobTitle: $('Identify Unworked Leads (SLA 8d)').item.json.cleanedJobTitle, jobTitleDe: $('Identify Unworked Leads (SLA 8d)').item.json.jobTitleDe, salutation: $('Identify Unworked Leads (SLA 8d)').item.json.salutation, rarete: $('Identify Unworked Leads (SLA 8d)').item.json.rarete, secteur: $('Identify Unworked Leads (SLA 8d)').item.json.secteur }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1536,
+        128
+      ],
+      "id": "df7590f0-7c68-4e63-803e-0a3a43cb3a34",
+      "name": "Lemlist - Re-Enroll Recycled Lead",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'pipeline', operator: 'EQ', value: 'default' }, { propertyName: 'hs_is_closed', operator: 'EQ', value: 'false' }, { propertyName: 'dealstage', operator: 'IN', values: ['STAGE_ID_CONTACTED','STAGE_ID_FOLLOWUP'] }, { propertyName: 'hubspot_owner_id', operator: 'IN', values: $('Read Sales Reps Data Table').all().filter(i => i.json.actif === true).map(i => String(i.json.ownerId)).filter(Boolean) }] }], properties: ['dealname','dealstage','hs_v2_date_entered_current_stage','notes_last_contacted','notes_next_activity_date','hubspot_owner_id'], limit: 200 }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        912,
+        -112
+      ],
+      "id": "7d82b643-2e34-4008-be1c-e0c986a89e51",
+      "name": "HubSpot - Fetch Contacted/FollowUp Deals",
+      "retryOnFail": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clôture dormante : transactions des sales_reps en Contacté ou Relancé qui,\n// pendant 15 jours, n'ont ni changé d'étape ni reçu d'appel ou d'email consigné.\n// Exception : tâche datée encore à venir. Aucun envoi Lemlist.\nconst DELAI = 15;\n\nconst deals = ($input.first().json.results) || [];\n\nconst paris = d => new Date(d).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });\nconst joursEntre = (a, b) => {\n  const [ya, ma, da] = a.split('-').map(Number);\n  const [yb, mb, db] = b.split('-').map(Number);\n  return Math.round((Date.UTC(yb, mb - 1, db) - Date.UTC(ya, ma - 1, da)) / 86400000);\n};\nconst aujourdhui = paris(new Date());\n\nconst sorties = [];\nfor (const d of deals) {\n  const p = d.properties || {};\n  const entree = p.hs_v2_date_entered_current_stage;\n  if (!entree) continue;\n\n  const sansEtape = joursEntre(paris(entree), aujourdhui);\n  const sansContact = p.notes_last_contacted ? joursEntre(paris(p.notes_last_contacted), aujourdhui) : sansEtape;\n  const inactif = Math.min(sansEtape, sansContact);\n  if (inactif < DELAI) continue;\n\n  // une prochaine action encore à venir protège la transaction\n  if (p.notes_next_activity_date) {\n    const dans = joursEntre(aujourdhui, paris(p.notes_next_activity_date));\n    if (dans > 0) continue;\n  }\n\n  sorties.push({\n    json: {\n      deal_id: String(d.id),\n      dealname: p.dealname,\n      owner_id: String(p.hubspot_owner_id || ''),\n      etape: String(p.dealstage || ''),\n      inactif,\n      sans_etape: sansEtape,\n      sans_contact: sansContact,\n      dernier_contact: p.notes_last_contacted ? paris(p.notes_last_contacted) : ''\n    }\n  });\n}\n\nreturn sorties;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -112
+      ],
+      "id": "bdb25e89-9a30-4a4e-97fa-8a88ea22e8cb",
+      "name": "Identify Stale Deals (SLA 15d)"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{ $json.deal_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { dealstage: 'closedlost', closed_lost_reason: 'Traité - dormante' } }) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 350
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1328,
+        -112
+      ],
+      "id": "47c1ac25-da92-4c88-b87f-374e6afad618",
+      "name": "HubSpot - Close Stale Deal",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'pipeline', operator: 'EQ', value: 'default' }, { propertyName: 'hs_is_closed', operator: 'EQ', value: 'false' }, { propertyName: 'dealstage', operator: 'EQ', value: 'STAGE_ID_PENDING' }, { propertyName: 'hubspot_owner_id', operator: 'IN', values: $('Read Sales Reps Data Table').all().filter(i => i.json.actif === true).map(i => String(i.json.ownerId)).filter(Boolean) }] }], properties: ['dealname','createdate','description','hubspot_owner_id','notes_next_activity_date'], limit: 200 }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        912,
+        128
+      ],
+      "id": "e2d5668b-b740-49a4-bfd5-8cbbee255dd1",
+      "name": "HubSpot - Fetch Pending Deals",
+      "retryOnFail": true,
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Weekdays 19:00 PM Schedule": {
+      "main": [
+        [
+          {
+            "node": "Read Sales Reps Data Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Sales Reps Data Table": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Fetch Pending Deals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HubSpot - Fetch Contacted/FollowUp Deals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify Unworked Leads (SLA 8d)": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Close Recycled Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Close Recycled Deal": {
+      "main": [
+        [
+          {
+            "node": "Lemlist - Re-Enroll Recycled Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lemlist - Re-Enroll Recycled Lead": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Fetch Contacted/FollowUp Deals": {
+      "main": [
+        [
+          {
+            "node": "Identify Stale Deals (SLA 15d)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify Stale Deals (SLA 15d)": {
+      "main": [
+        [
+          {
+            "node": "HubSpot - Close Stale Deal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot - Close Stale Deal": {
+      "main": [
+        []
+      ]
+    },
+    "HubSpot - Fetch Pending Deals": {
+      "main": [
+        [
+          {
+            "node": "Identify Unworked Leads (SLA 8d)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "revops"
+    },
+    {
+      "name": "sla-enforcement"
+    },
+    {
+      "name": "lemlist"
+    }
+  ]
+}
