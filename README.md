@@ -1,5 +1,6 @@
 # Automated CRM Lead Distribution, SLA Clawback & Recycling Engine
 
+[![CI](https://github.com/alabahri/n8n-crm-lead-distribution-sla-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/alabahri/n8n-crm-lead-distribution-sla-engine/actions/workflows/ci.yml)
 ![n8n](https://img.shields.io/badge/n8n-5_Coordinated_Workflows-EA4B71?style=flat-square&logo=n8n&logoColor=white)
 ![HubSpot CRM](https://img.shields.io/badge/HubSpot-Paginated_Sync-FF7A59?style=flat-square&logo=hubspot&logoColor=white)
 ![Lemlist](https://img.shields.io/badge/Lemlist-Auto_Recycling-3B82F6?style=flat-square)
@@ -34,8 +35,6 @@ Paying for enriched outbound leads delivers zero ROI if leads sit untouched insi
 ---
 
 ## Visual Architecture
-
-![Workflow Architecture](docs/workflow-diagram.png)
 
 ### Daily 24-Hour Automated Loop (Mon–Fri)
 
